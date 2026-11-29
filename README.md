@@ -16,6 +16,8 @@ make quickstart        # or: selfhost/quickstart.sh
 
 Use this repository as a template ("Use this template" on GitHub), or clone it.
 
+![The results dashboard: Flagsmith's results, the registered rule's outcome, the flag's split and the webhook feed](docs/results-dashboard.png)
+
 ## Why it exists
 
 Each row is something that slowed us down while setting up self-hosted Flagsmith for an experiment, and what the starter now does about it.
@@ -82,6 +84,8 @@ What the one command does, in order:
 In your own Python service the flag and event code is:
 
 ```python
+import os
+
 from flagsmith import Flagsmith
 from flagsmith.analytics import EventProcessorConfig
 
@@ -117,8 +121,8 @@ After changing the experiment, start over with `make down && make quickstart`.
 
 ## Where it came from
 
-This starter was built for [Fork in the Bill](https://github.com/Prashant-thakur77/fork-in-the-bill),
-the study this starter came from: pre-registered Flagsmith experiments on a coding agent's model
+This starter was built for [Fork in the Bill](https://github.com/Prashant-thakur77/fork-in-the-bill):
+pre-registered Flagsmith experiments on a coding agent's model
 routing. The full walkthrough, screenshots and a verified cold-start log are in its
 [docs/self-hosted-starter.md](https://github.com/Prashant-thakur77/fork-in-the-bill/blob/main/docs/self-hosted-starter.md).
 
