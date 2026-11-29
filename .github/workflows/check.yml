@@ -1,0 +1,26 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: script syntax
+        run: for f in $(git ls-files '*.sh'); do bash -n "$f"; done
+      - name: shellcheck (errors)
+        run: shellcheck -S error $(git ls-files '*.sh')
+      - name: compose file
+        run: docker compose -f selfhost/docker-compose.yml --profile starter --profile edge config -q
+      - name: experiment and registration parse
+        run: |
+          jq -e . selfhost/starter/experiment.json >/dev/null
+          test -s selfhost/starter/registration.md
+      - name: python syntax
+        run: python3 -m py_compile selfhost/starter/starter/*.py
