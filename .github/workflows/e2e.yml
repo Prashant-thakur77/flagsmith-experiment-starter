@@ -57,6 +57,45 @@ jobs:
           jq -e '.experiment.status == "running"' <<<"$state" >/dev/null
           echo "outcome before decide: $(jq -r '.decision.state + " - " + .decision.headline' <<<"$state")"
 
+      - name: keys and experiment for the decision action (masked)
+        run: |
+          admin=$(sed -n 's/^FLAGSMITH_ADMIN_KEY=//p' selfhost/.state/starter.env)
+          envkey=$(sed -n 's/^FLAGSMITH_ENVIRONMENT_KEY=//p' selfhost/.state/starter.env)
+          echo "::add-mask::$admin"
+          echo "::add-mask::$envkey"
+          fs="http://localhost:$(sed -n 's/^FLAGSMITH_PORT=//p' selfhost/.env | tail -1 | grep . || echo 8000)"
+          {
+            echo "FS_URL=$fs/api/v1/"
+            echo "FS_ADMIN_KEY=$admin"
+            echo "FS_ENV_KEY=$envkey"
+            echo "FS_EXPERIMENT_ID=$(jq -r .experiment.id "$LOGS/state-before-decide.json")"
+            echo "RULE_SHA256=$(sha256sum selfhost/starter/decision-rule.forkbill.json | cut -d' ' -f1)"
+          } >>"$GITHUB_ENV"
+
+      - name: flagsmith-decision action (read-only) on the same experiment
+        id: rule
+        uses: Prashant-thakur77/fork-in-the-bill/.github/actions/flagsmith-decision@main
+        with:
+          api-url: ${{ env.FS_URL }}
+          admin-key: ${{ env.FS_ADMIN_KEY }}
+          environment-key: ${{ env.FS_ENV_KEY }}
+          experiment-id: ${{ env.FS_EXPERIMENT_ID }}
+          rule-file: selfhost/starter/decision-rule.forkbill.json
+          expected-rule-sha256: ${{ env.RULE_SHA256 }}
+
+      - name: the action agrees with the starter's own decision
+        env:
+          OUTCOME: ${{ steps.rule.outputs.outcome }}
+          ROLLOUT: ${{ steps.rule.outputs.rollout }}
+        run: |
+          starter=$(jq -r .decision.state "$LOGS/state-before-decide.json")
+          echo "starter: $starter; flagsmith-decision action: $OUTCOME $ROLLOUT" | tee "$LOGS/decision-action.txt"
+          case "$starter" in
+            roll_out) [ "$OUTCOME" = ship ] && [ "$ROLLOUT" = free_trial ] ;;
+            keep_control) [ "$OUTCOME" = keep ] ;;
+            *) false ;;
+          esac || { echo "the action's outcome differs from the starter's decision"; exit 1; }
+
       - name: decide
         run: selfhost/quickstart.sh --decide 2>&1 | tee "$LOGS/decide.log"
 
