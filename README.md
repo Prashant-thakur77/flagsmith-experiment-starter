@@ -1,5 +1,9 @@
 # Experimentation starter for self-hosted Flagsmith
 
+[![e2e](https://github.com/Prashant-thakur77/flagsmith-experiment-starter/actions/workflows/e2e.yml/badge.svg)](https://github.com/Prashant-thakur77/flagsmith-experiment-starter/actions/workflows/e2e.yml)
+
+Every push boots the whole starter on a clean GitHub runner and checks the decision.
+
 One command turns a machine with Docker into a working experimentation setup on open-source
 Flagsmith: Flagsmith 2.295.2 with Experimentation, a sample app whose sign-up button is a flag, a
 pre-registered A/B experiment running on simulated visitors, and a local results dashboard that
