@@ -1,0 +1,6 @@
+# Secrets, keys and local state written by selfhost/bootstrap.sh and selfhost/quickstart.sh
+selfhost/.env
+selfhost/.state/
+selfhost/.tools/
+__pycache__/
+*.pyc
