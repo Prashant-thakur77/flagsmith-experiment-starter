@@ -16,6 +16,20 @@ make quickstart        # or: selfhost/quickstart.sh
 
 Use this repository as a template ("Use this template" on GitHub), or clone it.
 
+## Why it exists
+
+Each row is something that slowed us down while setting up self-hosted Flagsmith for an experiment, and what the starter now does about it.
+
+| Setting it up by hand, we hit... | So the starter... |
+|---|---|
+| Experimentation needs a warehouse connection, an admin, an organisation, a project, an environment and two kinds of key before the first flag | Does all of it in [`selfhost/bootstrap.sh`](selfhost/bootstrap.sh) with Flagsmith's documented first-run steps, keeps secrets in mode-600 files and never prints them |
+| Port and Docker subnet clashes with other stacks on the same machine | Picks the next free port and a free `10.2xx.0.0/24` subnet and saves both |
+| Flags, variants, metrics, the experiment and the webhook made by hand, with API quirks (the `mv-options` body needs the feature id; the webhook URL needs a dotted host) | Creates them all from one [`experiment.json`](selfhost/starter/experiment.json), checks each metric against the instance's `OPTIONS` first, and creates nothing twice on a rerun |
+| No verdict until there is traffic, and only one results refresh per 5 minutes | Ships 4,000 simulated visitors and a dashboard that waits out the refresh limit by itself |
+| Nothing to stop the rule being chosen after the results are seen | Hashes the registration before anything exists in Flagsmith and refuses to go on if it changes |
+| Ending the experiment and checking what new visitors get | `make decide` applies the registered rule through End Experiment, the [`flagsmith-decision`](https://github.com/Prashant-thakur77/fork-in-the-bill/tree/main/.github/actions/flagsmith-decision) Action does the same in CI, and the e2e run checks a new visitor gets the winner |
+| Every error above, again, on the next machine | A [troubleshooting](#troubleshooting) table with each one and its fix |
+
 ## What you get
 
 | URL | What it is |
