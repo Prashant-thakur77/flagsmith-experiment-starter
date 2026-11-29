@@ -1,0 +1,137 @@
+name: e2e
+
+# Boots the whole starter on a clean runner: Flagsmith with Experimentation, the sample app and
+# the simulated visitors. Waits for the registered rule's outcome, ends the experiment with it,
+# checks that the flag now serves that outcome to a visitor it has never seen, then tears it down.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  LOGS: e2e-logs
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: quickstart (up, then follow the experiment to an outcome)
+        run: |
+          mkdir -p "$LOGS"
+          selfhost/quickstart.sh --no-open 2>&1 | tee "$LOGS/quickstart.log"
+          grep -q '^decision: ' "$LOGS/quickstart.log"
+
+      - name: ready
+        run: |
+          app="http://localhost:$(sed -n 's/^STARTER_APP_PORT=//p' selfhost/.env | tail -1 | grep . || echo 8080)"
+          fs="http://localhost:$(sed -n 's/^FLAGSMITH_PORT=//p' selfhost/.env | tail -1 | grep . || echo 8000)"
+          for _ in $(seq 1 60); do
+            curl -fsS -o /dev/null --max-time 3 "$fs/health" && curl -fsS -o /dev/null --max-time 3 "$app/healthz" && break
+            sleep 2
+          done
+          curl -fsS -o /dev/null "$fs/health"
+          curl -fsS -o /dev/null "$app/healthz"
+          state=$(curl -fsS "$app/api/state")
+          echo "$state" | jq . >"$LOGS/state-before-decide.json"
+          jq -e '.decision.state == "roll_out" or .decision.state == "keep_control"' <<<"$state" >/dev/null \
+            || { echo "no outcome: $(jq -c .decision <<<"$state")"; exit 1; }
+          jq -e '.registration.matches == true' <<<"$state" >/dev/null \
+            || { echo "registration hash does not match the experiment's"; exit 1; }
+          jq -e '.experiment.status == "running"' <<<"$state" >/dev/null
+          echo "outcome before decide: $(jq -r '.decision.state + " - " + .decision.headline' <<<"$state")"
+
+      - name: decide
+        run: selfhost/quickstart.sh --decide 2>&1 | tee "$LOGS/decide.log"
+
+      - name: assert the decision and the flag
+        run: |
+          app="http://localhost:$(sed -n 's/^STARTER_APP_PORT=//p' selfhost/.env | tail -1 | grep . || echo 8080)"
+          fs="http://localhost:$(sed -n 's/^FLAGSMITH_PORT=//p' selfhost/.env | tail -1 | grep . || echo 8000)"
+          before=$(cat "$LOGS/state-before-decide.json")
+          outcome=$(jq -r .decision.state <<<"$before")
+          variant=$(jq -r .registration.variant <<<"$before")
+
+          # 1. Flagsmith's reply to the complete call: completed, with a rollout decision.
+          reply=$(grep '^{' "$LOGS/decide.log" | tail -1)
+          echo "complete reply: $reply"
+          jq -e '.status == "completed" and .ended_at != null' <<<"$reply" >/dev/null \
+            || { echo "experiment not completed"; exit 1; }
+          if [ "$outcome" = roll_out ]; then
+            want_id=$(jq -r --arg v "$variant" '.flag.variants[$v]' selfhost/.state/starter/provision.json)
+            jq -e --arg id "$want_id" '.rollout_decision == "variant" and (.rollout_variant | tostring) == $id' <<<"$reply" >/dev/null \
+              || { echo "expected rollout of $variant (option $want_id)"; exit 1; }
+            want=$(jq -r --arg v "$variant" '.flag.variants[] | select(.key == $v) | .value' selfhost/starter/experiment.json)
+          else
+            jq -e '.rollout_decision == "control"' <<<"$reply" >/dev/null \
+              || { echo "expected rollout_decision control"; exit 1; }
+            want=$(jq -r .flag.control selfhost/starter/experiment.json)
+          fi
+          echo "rule outcome $outcome; the flag should now serve \"$want\""
+
+          # 2. The Admin API view through the sample app: completed, decision recorded.
+          for _ in $(seq 1 30); do
+            state=$(curl -fsS "$app/api/state")
+            jq -e '.experiment.status == "completed" and .decision.state == "ended"' <<<"$state" >/dev/null && break
+            sleep 3
+          done
+          echo "$state" | jq . >"$LOGS/state-after-decide.json"
+          jq -e '.experiment.status == "completed" and .experiment.rollout_decision != null and .decision.state == "ended"' <<<"$state" >/dev/null \
+            || { echo "Admin API does not show a completed experiment: $(jq -c .experiment <<<"$state")"; exit 1; }
+          echo "experiment: $(jq -c .experiment <<<"$state" | sed 's/"url":"[^"]*",\{0,1\}//')"
+
+          # 3. A visitor Flagsmith has never seen gets the outcome, through the API and the sample app.
+          client_key=$(sed -n 's/^FLAGSMITH_ENVIRONMENT_KEY=//p' selfhost/.state/starter.env)
+          api_ok=0 page_ok=0
+          for i in $(seq 1 30); do
+            id="e2e-new-$(openssl rand -hex 6)"
+            got_api=$(curl -fsS -H "X-Environment-Key: $client_key" "$fs/api/v1/identities/?identifier=$id" \
+              | jq -r '.flags[] | select(.feature.name == "signup_button") | .feature_state_value')
+            got_page=$(curl -fsS "$app/" | sed -n 's/.*id="cta">\([^<]*\)<\/button>.*/\1/p')
+            echo "try $i: identity $id gets \"$got_api\" from the API; a new browser visitor sees \"$got_page\""
+            [ "$got_api" = "$want" ] && api_ok=1
+            [ "$got_page" = "$want" ] && page_ok=1
+            [ $api_ok = 1 ] && [ $page_ok = 1 ] && break
+            sleep 3
+          done
+          [ $api_ok = 1 ] || { echo "the API does not serve \"$want\" to a new identity"; exit 1; }
+          [ $page_ok = 1 ] || { echo "the sample app does not show \"$want\" to a new visitor"; exit 1; }
+          echo "E2E PASSED: experiment completed with rollout_decision=$(jq -r .rollout_decision <<<"$reply"); new identities get \"$want\""
+
+      - name: container logs
+        if: always()
+        run: |
+          mkdir -p "$LOGS"
+          project=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' selfhost/.env 2>/dev/null | tail -1 | grep . || echo forkbill-selfhost)
+          docker compose -f selfhost/docker-compose.yml --env-file selfhost/.env -p "$project" --profile starter \
+            ps -a >"$LOGS/compose-ps.txt" 2>&1 || true
+          docker compose -f selfhost/docker-compose.yml --env-file selfhost/.env -p "$project" --profile starter \
+            logs --no-color --timestamps >"$LOGS/compose.log" 2>&1 || true
+
+      - name: upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: e2e-logs/
+          if-no-files-found: warn
+
+      - name: down
+        if: always()
+        run: selfhost/quickstart.sh --down
