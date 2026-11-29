@@ -32,6 +32,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Docker Hub limits anonymous pulls per runner IP; a busy shared IP can hit it. Pull the pinned images first,
+      # with three tries and growing waits, so a transient limit does not fail the run.
+      - name: pre-pull images (retry on registry limits)
+        run: |
+          images=$( { grep -hoE '^\s*image:\s*\S+' selfhost/docker-compose.yml | awk '{print $2}' | grep -v edge-proxy; \
+                      grep -hoE '^FROM\s+\S+' selfhost/starter/Dockerfile | awk '{print $2}'; } | sort -u)
+          for img in $images; do
+            for wait in 30 90 0; do
+              if docker pull -q "$img"; then break; fi
+              if [ "$wait" = 0 ]; then echo "::error::could not pull $img"; exit 1; fi
+              echo "pull of $img failed; retrying in ${wait}s"; sleep "$wait"
+            done
+          done
+
       - name: quickstart (up, then follow the experiment to an outcome)
         run: |
           mkdir -p "$LOGS"
